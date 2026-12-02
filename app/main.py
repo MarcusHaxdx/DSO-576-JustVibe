@@ -16,7 +16,7 @@ import plotly.graph_objects as go  # noqa: E402
 import streamlit as st  # noqa: E402
 from plotly.subplots import make_subplots  # noqa: E402
 
-from analysis import metrics  # noqa: E402
+from analysis import describe, metrics  # noqa: E402
 from analysis.filters import FilterSpec, apply_filters  # noqa: E402
 from analysis.loader import load_clean  # noqa: E402
 from analysis.triage import RULE_LABELS, RULE_ORDER, TriageConfig, rank_cases  # noqa: E402
@@ -24,17 +24,14 @@ from evaluation.report import best_possible, load_design, load_results, task_sum
 from evaluation.scoring import STEPS, Thresholds  # noqa: E402
 
 CLEAN_PATH = REPO / "data" / "clean" / "auditing_clean.csv"
+LABELS_PATH = REPO / "data" / "clean" / "concept_labels.csv"
 REPORT_PATH = REPO / "output" / "cleaning_report.txt"
 TASKS_PATH = REPO / "eval" / "tasks" / "tasks.jsonl"
 KEY_PATH = REPO / "eval" / "tasks" / "answer_key.csv"
 RESULTS_DIR = REPO / "eval" / "results"
 
 TABS = ["Project", "Ground truth", "Case Explorer", "Review Queue", "Agent evaluation"]
-TYPE_LABELS = {
-    15: "15 · sign check",
-    117: "117 · total vs dimensional breakdown",
-    126: "126 · total vs sum of child components",
-}
+TYPE_LABELS = describe.RULE_SHORT
 HIST_MAX_PCT = 500
 HIST_BINS = 50
 BASE_COLOR = "#4C78A8"
@@ -47,13 +44,22 @@ FILTER_DEFAULTS = {"f_types": [], "f_years": [], "f_prefix": "any", "f_units": [
                    "f_period": "any", "f_sign_flip": False, "f_after_filing": False, "f_company": ""}
 QUEUE_DEFAULTS = {**{f"q_{r}": True for r in RULE_ORDER}, "q_threshold_pct": 10}
 
-STEP_TEXT = {
-    "S1 locate": "find the failing fact (concept, period) and flag nothing else",
-    "S2+S3 relate and compute": "read the reported value and sum the children or members",
-    "S4 diagnose": "name the cause (only sign flips have a label)",
-    "S5 explain": "every number cited is a fact in the filing",
-    "S6 decide": "materiality and sign-off: no ground truth, human by definition",
+STEP_NAMES = {
+    "S1 locate": "1 · Find the error",
+    "S2+S3 relate and compute": "2–3 · Read and add up the numbers",
+    "S4 diagnose": "4 · Name the cause",
+    "S5 explain": "5 · Back it up with real numbers",
+    "S6 decide": "6 · Decide if it matters (sign-off)",
 }
+STEP_TEXT = {
+    "S1 locate": "Point to the wrong number (which line item, which period) and flag nothing that is fine.",
+    "S2+S3 relate and compute": "Read the reported number correctly and add up its parts to the right total.",
+    "S4 diagnose": "Say why it is wrong, e.g. a sign flip. Only sign flips are labelled in the data.",
+    "S5 explain": "Every number the agent quotes must really appear in the company's report.",
+    "S6 decide": "Judge whether the error matters and sign off. No right answer in the data, so always a person.",
+}
+PREFIX_NAMES = {"any": "Any", "us-gaap": "Standard (US GAAP)", "other": "Company-specific"}
+PERIOD_NAMES = {"any": "Any", "range": "Over a period (e.g. a year)", "instant": "At one date (e.g. year end)"}
 
 
 # ---------- data ----------
@@ -63,8 +69,16 @@ def _mtime(p: Path) -> float:
 
 
 @st.cache_data(show_spinner=False)
-def _clean(path: str, mtime: float) -> pd.DataFrame:
-    return load_clean(path)
+def _labels(path: str, mtime: float) -> dict:
+    if not Path(path).exists():
+        return {}
+    t = pd.read_csv(path)
+    return {(f, n): lab for f, n, lab in t.itertuples(index=False)}
+
+
+@st.cache_data(show_spinner=False)
+def _clean(path: str, mtime: float, labels_mtime: float) -> pd.DataFrame:
+    return describe.add_readable(load_clean(path), get_labels())
 
 
 @st.cache_data(show_spinner=False)
@@ -77,8 +91,12 @@ def _results(mt_metrics: float, mt_verdicts: float):
     return load_results(RESULTS_DIR)
 
 
+def get_labels() -> dict:
+    return _labels(str(LABELS_PATH), _mtime(LABELS_PATH))
+
+
 def get_clean() -> pd.DataFrame:
-    return _clean(str(CLEAN_PATH), _mtime(CLEAN_PATH))
+    return _clean(str(CLEAN_PATH), _mtime(CLEAN_PATH), _mtime(LABELS_PATH))
 
 
 def get_design():
@@ -128,6 +146,11 @@ def fmt_num(x) -> str:
     return f"{x:,.0f}" if float(x).is_integer() else f"{x:,.6g}"
 
 
+def md(text: str) -> str:
+    """Escape $ so Streamlit markdown shows money instead of math formatting."""
+    return str(text).replace("$", "\\$")
+
+
 def fmt_pct(x) -> str:
     return DASH if x is None or pd.isna(x) else f"{x:.1%}"
 
@@ -139,21 +162,21 @@ def fmt_date(x) -> str:
 def flags_text(row) -> str:
     out = []
     if row["sign_flip"]:
-        out.append("sign flip")
+        out.append(describe.FLAG_NAMES["sign_flip"])
     if row["period_after_filing"]:
-        out.append("period after filing")
+        out.append(describe.FLAG_NAMES["period_after_filing"])
     return ", ".join(out)
 
 
 def why_no_discrepancy(row) -> str:
     if row["assertion.type"] not in metrics.COMPARISON_TYPES:
-        return "Type 15 sign checks have no calculated value, so there is nothing to compare."
+        return "This rule only checks that the number is not negative, so there are no parts to add up and no gap."
     if row["unit"] != "USD":
-        return "Only USD comparison cases get a discrepancy."
+        return "Gaps are only measured for cases in US dollars."
     if pd.isna(row["calculated_value"]) or pd.isna(row["reported_value"]):
-        return "A reported or calculated value is missing."
+        return "The reported number or the sum of its parts is missing."
     if row["reported_value"] == 0:
-        return "Reported value is 0, so the relative gap is undefined."
+        return "The reported number is 0, so the gap cannot be shown as a percent."
     return ""
 
 
@@ -162,19 +185,19 @@ def active_filters() -> list:
     s = st.session_state
     out = []
     if s.f_types:
-        out.append("rule type " + ", ".join(str(t) for t in s.f_types))
+        out.append("problem type " + ", ".join(describe.RULE_NAMES.get(t, str(t)) for t in s.f_types))
     if s.f_years:
         out.append("filing year " + ", ".join(str(y) for y in s.f_years))
     if s.f_prefix != "any":
-        out.append(f"prefix = {s.f_prefix}")
+        out.append(f"line item = {PREFIX_NAMES[s.f_prefix].lower()}")
     if s.f_units:
         out.append("unit " + ", ".join(s.f_units))
     if s.f_period != "any":
-        out.append(f"period = {s.f_period}")
+        out.append(f"period = {PERIOD_NAMES[s.f_period].lower()}")
     if s.f_sign_flip:
         out.append("only sign flips")
     if s.f_after_filing:
-        out.append("only period after filing")
+        out.append("only periods ending after the filing date")
     if s.f_company.strip():
         out.append(f'company contains "{s.f_company.strip()}"')
     return out
@@ -197,6 +220,8 @@ def verdict_grid(v: pd.DataFrame, ceiling: bool = False):
     """Step x rule type table of verdicts, coloured by verdict. A ceiling grid (what a perfect
     agent could earn) is faded and says "at most", so it is never read as a result."""
     g = v.pivot(index="step", columns="rule_type", values="verdict").reindex(STEPS)
+    g.index = [STEP_NAMES.get(i, i) for i in g.index]
+    g.index.name = "step"
     g.columns = [TYPE_LABELS.get(c, str(c)) for c in g.columns]
     alpha = "55" if ceiling else ""
 
@@ -214,50 +239,77 @@ def render_sidebar(df: pd.DataFrame, n_filtered: int):
     sb = st.sidebar
     sb.header("Filters")
     sb.caption("Apply to Ground truth, Case Explorer and Review Queue.")
-    sb.multiselect("Rule type (assertion.type)", list(TYPE_LABELS), key="f_types",
-                   format_func=lambda t: TYPE_LABELS.get(t, str(t)), placeholder="All")
+    sb.multiselect("Problem type", list(TYPE_LABELS), key="f_types",
+                   format_func=lambda t: TYPE_LABELS.get(t, str(t)), placeholder="All",
+                   help="\n\n".join(f"**{describe.RULE_NAMES[t]}:** {describe.RULE_HELP[t]}" for t in TYPE_LABELS))
     sb.multiselect("Filing year", sorted(df["report.filing-year"].unique().tolist()),
                    key="f_years", placeholder="All")
-    sb.radio("Concept prefix", ["any", "us-gaap", "other"], key="f_prefix", horizontal=True)
-    sb.multiselect("Unit", sorted(df["unit"].dropna().unique().tolist()), key="f_units", placeholder="All")
-    sb.radio("Period kind", ["any", "range", "instant"], key="f_period", horizontal=True)
-    sb.checkbox("Only sign flips", key="f_sign_flip")
-    sb.checkbox("Only period after filing date", key="f_after_filing")
-    sb.text_input("Company contains", key="f_company")
+    sb.radio("Line item", list(PREFIX_NAMES), key="f_prefix", format_func=PREFIX_NAMES.get,
+             help="Standard US GAAP line items vs. custom ones a company defined itself.")
+    sb.multiselect("Unit", sorted(df["unit"].dropna().unique().tolist()), key="f_units", placeholder="All",
+                   help="USD = US dollars; shares; pure = a ratio or rate; bbl = barrels.")
+    sb.radio("Period", list(PERIOD_NAMES), key="f_period", format_func=PERIOD_NAMES.get)
+    sb.checkbox("Only sign flips", key="f_sign_flip", help=describe.FLAG_HELP["sign_flip"])
+    sb.checkbox("Only periods ending after the filing date", key="f_after_filing",
+                help=describe.FLAG_HELP["period_after_filing"])
+    sb.text_input("Company name contains", key="f_company")
     sb.button("Reset filters", on_click=reset_filters)
     sb.markdown(f"**{n_filtered} of {len(df)} cases**")
 
 
 # ---------- tab: project ----------
 
+def render_rules():
+    """The three DQC checks in plain words, with a real example of each."""
+    st.subheader("What the three checks mean")
+    examples = {
+        15: "ESG Inc. reported *Payments to acquire property, plant and equipment* as −$1,284. "
+            "Money paid out is shown as a positive number, so this should not be negative.",
+        117: "StoneX reported revenue of $255.5M, but revenue by product line (consulting fees $23.0M + "
+             "commissions $119.4M) adds up to only $142.4M.",
+        126: "CYTTA reported *Net cash from operating activities* of −$1,313,536, but the operating "
+             "lines under it add up to −$1,212,736.",
+    }
+    for t, col in zip(TYPE_LABELS, st.columns(3)):
+        with col.container(border=True):
+            st.markdown(f"**{describe.RULE_NAMES[t]}** (DQC rule {t})")
+            st.markdown(describe.RULE_HELP[t])
+            st.caption(md("Example: " + examples[t]))
+    with st.expander("Words used in this app"):
+        st.dataframe(pd.DataFrame(describe.GLOSSARY, columns=["term", "meaning"]), hide_index=True)
+
+
 def render_project(df: pd.DataFrame):
     st.markdown(
-        "**Question.** A trading-technology manager must decide how far to trust AI agents on "
-        "XBRL filing checks: which steps of the audit job, for which DQC rule types, can an "
-        "agent take over, and which must stay with a human reviewer?")
+        "**Question.** Companies file their financial statements with the SEC in XBRL, where every "
+        "number is tagged so software can read it. A trading-technology manager who relies on this "
+        "data must decide **which steps of checking these reports an AI agent can take over**, and "
+        "which must stay with a person. A second decision: **which errors a person should review first**.")
     st.caption("Scope: one agent + model, run 2–3 times. Choosing between models is out of scope.")
 
     k = metrics.kpis(df)
     fs = metrics.flag_summary(df)
     c = st.columns(5)
-    c[0].metric("DQC cases", k["cases"])
-    c[1].metric("Filings", k["filings"])
+    c[0].metric("Error cases", k["cases"], help="One case = one DQC check that failed on one company report.")
+    c[1].metric("Reports", k["filings"], help="10-K (annual) and 10-Q (quarterly) filings, 2022–2024.")
     c[2].metric("Companies", k["companies"])
-    c[3].metric("Rule types", k["rule_types"])
-    c[4].metric("Sign flips", fs["sign_flip"],
-                help=f"{fs['sign_flip']} of {fs['rows_with_calculated']} cases with a calculated value")
+    c[3].metric("Checks", k["rule_types"], help="See 'What the three checks mean' below.")
+    c[4].metric("Sign flips", fs["sign_flip"], help=describe.FLAG_HELP["sign_flip"])
 
-    st.subheader("Pipeline and where each result is")
+    render_rules()
+
+    st.subheader("Project status")
     design = get_design()
     results = get_results()
     rows = [
-        ("1 · Clean", "mathematical_reasoning.csv → 362 rows, 34 columns, 0 dropped, 0 failed conversions",
-         "done", "Ground truth"),
-        ("2 · Triage", "rule-based ranking of cases for human review (not a model, not validated)",
+        ("1 · Clean the data", "Turned 362 long DQC messages into numbers (reported value, what the parts "
+         "add up to, line item, period). Nothing dropped.", "done", "Ground truth"),
+        ("2 · Rank errors for review", "Simple point system: one point per warning sign (not AI, not validated).",
          "done", "Review Queue"),
-        ("3 · Task design", f"{len(design[0])} filing × rule tasks, {len(design[1])} answer-key cases"
-         if design else "run `python eval/build_tasks.py`", "done" if design else "to do", "Agent evaluation"),
-        ("4 · Agent runs", "one agent + model answers each task, 2–3 repeats; scored step by step",
+        ("3 · Build the AI test", f"{len(design[0])} test tasks (one per report × check), "
+         f"{len(design[1])} known errors as the answer key" if design else "run `python eval/build_tasks.py`",
+         "done" if design else "to do", "Agent evaluation"),
+        ("4 · Run an AI agent", "One agent + model does every task 2–3 times; each step is scored.",
          "scored" if results else "not run yet", "Agent evaluation"),
     ]
     st.dataframe(pd.DataFrame(rows, columns=["stage", "what", "status", "tab"]), hide_index=True)
@@ -267,19 +319,20 @@ def render_project(df: pd.DataFrame):
         st.markdown("Verdicts from the scored agent runs (worst run counts):")
         st.dataframe(verdict_grid(results[1]))
     else:
-        st.warning("No agent has been run yet, so there is no measured verdict. "
-                   "The grid below is the most a **perfect** agent could earn with these case "
-                   "counts on the test split. It shows what the design can prove, not how any agent did.")
+        st.warning("No AI agent has been run yet, so there is no measured result. The grid below is the "
+                   "**best a perfect agent could ever get** with the number of cases we have. "
+                   "It shows what the test can prove, not how any agent did.")
         if design:
             v, _ = best_possible(*design, split="test")
             st.dataframe(verdict_grid(v, ceiling=True))
-            capped = v[~v["step"].isin(["S4 diagnose", "S6 decide"]) & (v["verdict"] != "AI")]
-            for r in capped.itertuples(index=False):
-                st.markdown(f"- **Rule {r.rule_type}, {r.step}: at most '{r.verdict}'** even for a "
-                            f"perfect agent ({r.basis}).")
+            st.caption("Rows: the steps of checking an error. Columns: the three kinds of check. "
+                       "Green = could go to AI. Orange = AI with a person double-checking. "
+                       "Red = always a person. Grey = not enough examples to tell.")
     st.markdown(
-        "- **S6 (materiality, sign-off) stays human:** the data has no label for it.\n"
-        "- **S4 (diagnosis) cannot be decided:** sign flips are the only labelled cause, too few to test.")
+        "- **Sign-off always stays with a person:** the data has no right answer for whether an error matters.\n"
+        "- **Naming the cause can't be tested yet:** only the 9 sign flips have a known cause.\n"
+        "- **'Total ≠ its line items', finding the error:** even a perfect agent tops out at *AI + person "
+        "double-checks*. The test set has only 72 reports with no such error, too few to prove 95%.")
 
     st.subheader("Data and limits")
     st.markdown(
@@ -301,63 +354,72 @@ def render_overview(f: pd.DataFrame):
     if f.empty:
         no_match("the Ground truth tab")
         return
+    st.caption("Which kinds of errors are most common, and how big are they?")
     k = metrics.kpis(f)
     c = st.columns(4)
-    c[0].metric("Cases", k["cases"])
-    c[1].metric("Filings", k["filings"])
+    c[0].metric("Error cases", k["cases"])
+    c[1].metric("Reports", k["filings"])
     c[2].metric("Companies", k["companies"])
-    c[3].metric("Rule types", k["rule_types"])
+    c[3].metric("Checks", k["rule_types"])
     st.button("Open these cases", on_click=open_cases, type="primary")
 
     left, right = st.columns(2)
     by_type = metrics.cases_by_type(f)
-    fig = go.Figure(go.Bar(x=[TYPE_LABELS.get(t, str(t)) for t in by_type["assertion.type"]],
+    fig = go.Figure(go.Bar(x=[describe.RULE_NAMES.get(t, str(t)) for t in by_type["assertion.type"]],
                            y=by_type["cases"], marker_color=BASE_COLOR, customdata=by_type["share"],
                            hovertemplate="%{x}<br>%{y} cases (%{customdata:.1%})<extra></extra>"))
-    fig.update_layout(title="Cases by rule type", yaxis_title="cases", height=340, margin=dict(t=40, b=10))
+    fig.update_layout(title="Error cases by kind of check", yaxis_title="cases", height=340,
+                      margin=dict(t=40, b=10))
     left.plotly_chart(fig, width="stretch")
 
     by_year = metrics.cases_by_year(f)
     fig = go.Figure(go.Bar(x=by_year["report.filing-year"].astype(str), y=by_year["cases"],
                            marker_color=BASE_COLOR))
-    fig.update_layout(title="Cases by filing year", yaxis_title="cases", xaxis_type="category",
-                      height=340, margin=dict(t=40, b=10))
+    fig.update_layout(title="Error cases by year the report was filed", yaxis_title="cases",
+                      xaxis_type="category", height=340, margin=dict(t=40, b=10))
     right.plotly_chart(fig, width="stretch")
 
-    st.subheader("Flags")
+    st.subheader("Warning signs")
     fs = metrics.flag_summary(f)
+    keys = ["sign_flip", "period_after_filing", "non_usd", "non_us_gaap_prefix"]
     st.dataframe(pd.DataFrame({
-        "flag": ["sign flip", "period after filing date", "non-USD unit", "non-us-gaap prefix"],
-        "cases": [fs["sign_flip"], fs["period_after_filing"], fs["non_usd"], fs["non_us_gaap_prefix"]],
-    }), hide_index=True)
-    if fs["sign_flip_rate"] is None:
-        st.markdown(f"Sign-flip rate: {DASH} (no cases with a calculated value)")
-    else:
-        st.markdown(f"Sign-flip rate: **{fs['sign_flip_rate']:.1%}** "
-                    f"({fs['sign_flip']} / {fs['rows_with_calculated']} cases with a calculated value)")
+        "warning sign": [describe.FLAG_NAMES[k] for k in keys],
+        "cases": [fs[k] for k in keys],
+        "what it means": [describe.FLAG_HELP[k] for k in keys],
+    }), hide_index=True, column_config={"what it means": st.column_config.TextColumn(width="large")})
+    if fs["sign_flip_rate"] is not None:
+        st.markdown(f"**{fs['sign_flip_rate']:.1%}** of the cases that have parts to add up are sign flips "
+                    f"({fs['sign_flip']} of {fs['rows_with_calculated']}).")
 
     render_histogram(f)
-    with st.expander("Cases by rule code"):
-        st.dataframe(metrics.cases_by_code(f), hide_index=True,
-                     column_config={"share": st.column_config.NumberColumn(format="percent")})
-    with st.expander("Top 10 companies"):
-        st.dataframe(metrics.top_companies(f, 10), hide_index=True)
+    with st.expander("Where the errors are: by statement and line item"):
+        a, b = st.columns(2)
+        kinds = f["statement_kind"].replace("", "Not stated (sign checks)").value_counts().rename_axis("statement")
+        a.dataframe(kinds.reset_index(name="cases"), hide_index=True)
+        b.dataframe(f["item"].value_counts().head(10).rename_axis("line item").reset_index(name="cases"),
+                    hide_index=True)
+    with st.expander("Companies with the most errors"):
+        top = metrics.top_companies(f, 10)
+        st.dataframe(top.rename(columns={"entity.name": "company"})[["company", "cases"]], hide_index=True)
 
 
 def render_histogram(f: pd.DataFrame):
-    st.subheader("Relative discrepancy")
+    st.subheader("How far off are the reported numbers?")
+    st.caption("For the two 'add up' checks: the gap between the reported number and what its parts add up "
+               "to, as a percent of the reported number. 10% = slightly off; 100% = the error is as big as "
+               "the number itself. Sign flips (red) are always exactly 200%: same amount, opposite sign.")
     d = metrics.discrepancy(f)
     summ = metrics.discrepancy_summary(f)
     c = metrics.histogram_counts(f, HIST_MAX_PCT / 100)
     drawn = d[d["rel_diff"].notna() & (d["rel_diff"] <= HIST_MAX_PCT / 100)]
     if c["with_rel"] == 0:
         if c["comparison_cases"] == 0:
-            st.info("No histogram: the filtered cases have no calculated value to compare. Only rule types "
-                    "117 and 126 in USD have one (type 15 is a sign check, and every non-USD case is "
-                    "type 15). Add rule type 117 or 126 in the sidebar to see the gap sizes.")
+            st.info("No chart: these cases have no parts to add up, so there is no gap to measure. Only the "
+                    "'Total ≠ its breakdown' and 'Total ≠ its line items' checks have one. Add one of them "
+                    "under Problem type in the sidebar to see the gaps.")
         else:
-            st.info(f"No histogram: all {c['comparison_cases']} filtered comparison cases have a reported value "
-                    "of 0, so the relative gap is undefined. The absolute gaps are in the caption below.")
+            st.info(f"No chart: all {c['comparison_cases']} of these cases have a reported number of 0, so the "
+                    "gap cannot be shown as a percent. The gaps in dollars are below.")
     else:
         xbins = dict(start=0, end=HIST_MAX_PCT + 1e-9, size=HIST_MAX_PCT / HIST_BINS)
         fig = go.Figure()
@@ -365,136 +427,190 @@ def render_histogram(f: pd.DataFrame):
             part = drawn[drawn["sign_flip"] == flip]
             fig.add_trace(go.Histogram(x=part["rel_diff"] * 100, xbins=xbins, autobinx=False,
                                        name=name, marker_color=color))
-        fig.update_layout(barmode="stack", xaxis_title="rel_diff (%)", yaxis_title="cases",
-                          xaxis_range=[0, HIST_MAX_PCT], height=360, margin=dict(t=20, b=10))
+        fig.update_layout(barmode="stack", xaxis_title="gap as % of the reported number",
+                          yaxis_title="cases", xaxis_range=[0, HIST_MAX_PCT], height=360,
+                          margin=dict(t=20, b=10))
         st.plotly_chart(fig, width="stretch")
-    st.caption(
-        f"{c['with_rel']} cases have a rel_diff; {c['drawn']} are drawn and {c['above']} "
-        f"fall above {HIST_MAX_PCT}% and are not drawn. {c['without_rel']} of the {c['comparison_cases']} "
-        f"USD comparison cases (types 117/126) have no rel_diff (reported value is 0). "
-        f"Median rel_diff {fmt_pct(summ['median_rel_diff'])}, max {fmt_pct(summ['max_rel_diff'])}; "
-        f"median abs_diff {fmt_num(summ['median_abs_diff'])} USD, max {fmt_num(summ['max_abs_diff'])} USD.")
+    st.caption(md(
+        f"{c['drawn']} cases are drawn. {c['above']} are more than {HIST_MAX_PCT}% off and not drawn; "
+        f"{c['without_rel']} have a reported number of 0 (no percent possible). "
+        f"Typical (median) gap: {fmt_pct(summ['median_rel_diff'])}, or {describe.fmt_money(summ['median_abs_diff'])}. "
+        f"Largest gap: {describe.fmt_money(summ['max_abs_diff'])}."))
 
 
 # ---------- tab: case explorer ----------
+
+def plain_reasons(text: str) -> str:
+    """Triage reasons ('sign flip; non-us-gaap prefix') in the app's plain words."""
+    names = {RULE_LABELS[k]: describe.FLAG_NAMES[k] for k in RULE_ORDER}
+    return "; ".join(names.get(p.strip(), p.strip()) for p in str(text).split(";") if p.strip())
+
 
 def render_explorer(f: pd.DataFrame, queue: pd.DataFrame):
     if f.empty:
         no_match("the Case Explorer")
         return
-    f = f.reset_index(drop=True)
+    st.caption("Is this error a clear pattern an AI could catch, or does it need a person? "
+               "Click a row to see what went wrong. Click a column header to sort.")
+    f = metrics.discrepancy(f.reset_index(drop=True))
     table = pd.DataFrame({
-        "company": f["entity.name"], "filing date": f["report.filing-date"].dt.date,
-        "rule code": f["assertion.code"], "concept": f["concept_prefix"] + ":" + f["concept"],
-        "period": f["period"], "unit": f["unit"], "reported": f["reported_value"],
-        "calculated": f["calculated_value"], "flags": f.apply(flags_text, axis=1)})
-    st.caption("Click a row to see its details. Click a column header to sort.")
+        "company": f["entity.name"],
+        "filed": f["report.filing-date"].dt.date,
+        "problem": f["problem"],
+        "statement": f["statement_kind"].replace("", DASH),
+        "line item": f["item"],
+        "period": [describe.period_text(a, b) for a, b in zip(f["period_start"], f["period_end"])],
+        "reported": f["reported_value"],
+        "parts add up to": f["calculated_value"],
+        "gap %": f["rel_diff"],
+        "unit": f["unit"],
+        "warning signs": f.apply(flags_text, axis=1),
+    })
     event = st.dataframe(table, hide_index=True, on_select="rerun", selection_mode="single-row",
-                         key="explorer_table", placeholder="",
+                         key="explorer_table", placeholder="", width="stretch",
                          column_config={"reported": st.column_config.NumberColumn(format="localized"),
-                                        "calculated": st.column_config.NumberColumn(format="localized")})
+                                        "parts add up to": st.column_config.NumberColumn(format="localized"),
+                                        "gap %": st.column_config.NumberColumn(format="percent"),
+                                        "line item": st.column_config.TextColumn(width="medium")})
     rows = event.selection.rows if event is not None else []
     if not rows or rows[0] >= len(f):
-        st.info("Select a case to see the original DQC message and its details.")
+        st.info("Select a case to see what went wrong, the parts behind the number, and the original message.")
         return
     render_detail(f, f.iloc[rows[0]]["case_id"], queue)
 
 
 def render_detail(f: pd.DataFrame, cid: str, queue: pd.DataFrame):
-    row = metrics.discrepancy(f[f["case_id"] == cid]).iloc[0]
+    row = f[f["case_id"] == cid].iloc[0]
+    unit = row["unit"]
     st.divider()
-    st.subheader(f"{row['entity.name']} · {row['assertion.code']}")
+    st.subheader(row["entity.name"])
+    st.markdown(f"**{row['problem']}** · {row['statement'] or row['statement_kind'] or 'statement not named'} · "
+                f"{describe.period_text(row['period_start'], row['period_end'])} · filed "
+                f"{fmt_date(row['report.filing-date'])}")
+    st.info(md(row["summary"]))
+
+    if row["assertion.type"] == 15:
+        st.markdown(describe.RULE_HELP[15])
+    else:
+        m = st.columns(3)
+        m[0].metric("Reported", describe.fmt_money(row["reported_value"], unit))
+        m[1].metric("Parts add up to", describe.fmt_money(row["calculated_value"], unit))
+        gap = row["reported_value"] - row["calculated_value"] if pd.notna(row["calculated_value"]) else None
+        gap_label = "Gap" if pd.isna(row["rel_diff"]) else f"Gap ({row['rel_diff']:.0%} of reported)"
+        m[2].metric(gap_label, describe.fmt_money(abs(gap), unit) if gap is not None else DASH)
+        pt = describe.parts_table(row, get_labels())
+        if not pt.empty:
+            st.markdown("**The parts behind the number**" + (" (by category)" if row["assertion.type"] == 117 else
+                                                              " (lines listed under it)"))
+            total = pd.DataFrame({"part": ["= Parts add up to", "Reported total"],
+                                  "counts as": ["", ""],
+                                  "value": [row["calculated_value"], row["reported_value"]]})
+            st.dataframe(pd.concat([pt, total], ignore_index=True), hide_index=True,
+                         column_config={"value": st.column_config.NumberColumn(format="localized")})
+        note = why_no_discrepancy(row) if pd.isna(row["rel_diff"]) else ""
+        if note:
+            st.caption(note)
+
+    flags = flags_text(row)
+    if flags:
+        st.markdown("**Warning signs:** " + flags + ". " + " ".join(
+            describe.FLAG_HELP[k] for k in ("sign_flip", "period_after_filing") if row[k]))
     q = queue[queue["case_id"] == cid]
     if q.empty:
-        st.markdown("**Queue status:** not in the queue under the current triage settings")
+        st.markdown("**Review priority:** not in the review list with the current settings.")
     else:
         qr = q.iloc[0]
-        st.markdown(f"**Queue status:** rank {qr['rank']} of {len(queue)}, {qr['points']} point(s): {qr['reasons']}")
-    left, right = st.columns([3, 2])
-    with left:
-        st.markdown("**Original DQC message**")
-        st.text_area("assertion.detail", row["assertion.detail"], height=260, disabled=True,
-                     label_visibility="collapsed")
-    with right:
-        fields = [
-            ("case_id", row["case_id"]),
-            ("rule type", TYPE_LABELS.get(row["assertion.type"], str(row["assertion.type"]))),
-            ("concept", f"{row['concept_prefix']}:{row['concept']}"),
-            ("period", row["period"] if pd.notna(row["period"]) else DASH),
-            ("filing date", fmt_date(row["report.filing-date"])),
-            ("unit", row["unit"] if pd.notna(row["unit"]) else DASH),
-            ("reported", fmt_num(row["reported_value"])),
-            ("calculated", fmt_num(row["calculated_value"])),
-            ("abs discrepancy", fmt_num(row["abs_diff"])),
-            ("rel discrepancy", fmt_pct(row["rel_diff"])),
-            ("flags", flags_text(row) or "none"),
-        ]
-        st.dataframe(pd.DataFrame(fields, columns=["field", "value"]), hide_index=True)
-        if pd.isna(row["abs_diff"]) or pd.isna(row["rel_diff"]):
-            note = why_no_discrepancy(row)
-            if note:
-                st.caption(note)
-        url = row["report.sec-url"]
-        if isinstance(url, str) and url.strip():
-            st.link_button("Open filing on SEC", url.strip())
+        st.markdown(f"**Review priority:** #{qr['rank']} of {len(queue)} "
+                    f"({qr['points']} warning sign{'s' if qr['points'] != 1 else ''}: {plain_reasons(qr['reasons'])}).")
+    url = row["report.sec-url"]
+    if isinstance(url, str) and url.strip():
+        st.link_button("Open the report on the SEC website", url.strip())
+
+    with st.expander("Original DQC message and technical details"):
+        st.text_area("Original DQC message", row["assertion.detail"], height=220, disabled=True)
+        st.dataframe(pd.DataFrame([
+            ("DQC rule code", row["assertion.code"]),
+            ("XBRL line item (concept)", f"{row['concept_prefix']}:{row['concept']}"),
+            ("Report type", row["report.document-type"]),
+            ("Case id (internal)", row["case_id"]),
+        ], columns=["field", "value"]), hide_index=True)
 
 
 # ---------- tab: review queue ----------
 
-def render_queue(queue: pd.DataFrame, n_filtered: int):
-    st.info("Rule-based triage, not a model and not validated.")
+def render_queue(queue: pd.DataFrame, f: pd.DataFrame):
+    n_filtered = len(f)
+    st.caption("Which errors should a person review first?")
+    st.info("A simple point system, not AI and not validated: each error gets **one point for every "
+            "warning sign** it shows. More points = higher on the list. Switch signs on or off below.")
     for c, r in zip(st.columns(len(RULE_ORDER)), RULE_ORDER):
-        c.toggle(RULE_LABELS[r], key=f"q_{r}")
-    st.slider("Large-gap threshold (rel_diff, %)", 0, HIST_MAX_PCT, step=1, key="q_threshold_pct",
-              disabled=not st.session_state["q_large_gap"])
+        c.toggle(describe.FLAG_NAMES[r], key=f"q_{r}", help=describe.FLAG_HELP[r])
+    st.slider("Large gap = reported number is at least this far off (% of the reported number)",
+              0, HIST_MAX_PCT, step=1, key="q_threshold_pct", disabled=not st.session_state["q_large_gap"],
+              help="Raise it to review only the biggest mismatches; lower it to catch smaller ones.")
     if queue.empty:
         if not any(st.session_state[f"q_{r}"] for r in RULE_ORDER):
-            st.info("The queue is empty because every triage rule is off. Turn on at least one rule above.")
+            st.info("The list is empty because every warning sign is switched off. Turn at least one on above.")
         elif n_filtered == 0:
             no_match("the Review Queue")
         else:
-            st.info(f"None of the {n_filtered} filtered cases triggers a rule that is on. Turn on more "
-                    "rules, lower the large-gap threshold, or widen the sidebar filters.")
+            st.info(f"None of the {n_filtered} filtered cases shows a warning sign that is on. Turn on more "
+                    "signs, lower the large-gap threshold, or widen the sidebar filters.")
         return
-    st.markdown(f"**{len(queue)} cases in the queue**")
-    st.dataframe(queue, hide_index=True, placeholder="", column_config={
-        "reasons": st.column_config.TextColumn("why (reasons)"),
-        "report.filing-date": st.column_config.DateColumn(format="YYYY-MM-DD"),
-        "reported_value": st.column_config.NumberColumn(format="localized"),
-        "calculated_value": st.column_config.NumberColumn(format="localized"),
-        "rel_diff": st.column_config.NumberColumn(format="percent")})
-    st.download_button("Download queue (CSV)", queue.to_csv(index=False).encode("utf-8"),
+    q = queue.merge(f[["case_id", "problem", "item"]], on="case_id", how="left")
+    view = pd.DataFrame({
+        "priority": q["rank"], "warning signs": q["points"], "why": q["reasons"].map(plain_reasons),
+        "company": q["entity.name"], "problem": q["problem"], "line item": q["item"],
+        "reported": q["reported_value"], "parts add up to": q["calculated_value"], "gap %": q["rel_diff"],
+        "unit": q["unit"], "filed": q["report.filing-date"],
+    })
+    st.markdown(f"**{len(view)} errors to review**")
+    st.dataframe(view, hide_index=True, placeholder="", column_config={
+        "filed": st.column_config.DateColumn(format="YYYY-MM-DD"),
+        "reported": st.column_config.NumberColumn(format="localized"),
+        "parts add up to": st.column_config.NumberColumn(format="localized"),
+        "gap %": st.column_config.NumberColumn(format="percent")})
+    st.download_button("Download the review list (CSV)",
+                       view.assign(case_id=q["case_id"]).to_csv(index=False).encode("utf-8"),
                        file_name="review_queue.csv", mime="text/csv")
 
 
 # ---------- tab: agent evaluation ----------
 
 def render_evaluation():
-    st.caption("Not affected by the sidebar filters: the evaluation covers every filing × rule task.")
+    st.caption("How we will grade an AI agent. The sidebar filters don't apply here: the test covers every report.")
     th = Thresholds()
     st.markdown(
-        f"**Decision rule (fixed before any test run).** A step goes to **AI** if the lower 95% "
-        f"Wilson bound of every gate metric is ≥ {th.ai:.0%}, to **AI + human review** if ≥ "
-        f"{th.review:.0%}, otherwise **human**. Fewer than {th.min_n} cases on a gate metric: "
-        f"**too few cases**. With repeated runs of the same agent + model, the worst run counts.")
-    st.dataframe(pd.DataFrame({"step": list(STEP_TEXT), "what is scored": list(STEP_TEXT.values())}),
-                 hide_index=True)
+        f"**Passing rule, fixed before any test.** For each step we take a cautious score: the low end of "
+        f"the 95% confidence range of how often the agent is right. "
+        f"At least **{th.ai:.0%}** → the step can go to **AI**. At least **{th.review:.0%}** → "
+        f"**AI + a person double-checks**. Lower → a **person** does it. Fewer than {th.min_n} examples → "
+        f"**too few cases** to tell. If the same agent is run several times, its worst run counts.")
+    st.markdown("**The five steps of checking an error**")
+    st.dataframe(pd.DataFrame({"step": [STEP_NAMES[k] for k in STEP_TEXT],
+                               "what the agent must do": list(STEP_TEXT.values())}), hide_index=True)
 
     design = get_design()
     if not design:
         st.info("Tasks not built yet. Run `python eval/build_tasks.py` from the repo root.")
         return
     tasks, key = design
-    st.subheader("Tasks")
-    st.caption("One task = one filing × one rule type. Assumed-clean tasks should come back empty; "
-               "they measure false alarms. Dev is for prompt iteration, test for the reported numbers.")
-    st.dataframe(task_summary(tasks), hide_index=True)
+    st.subheader("Test tasks")
+    st.caption("One task = one company report × one kind of check. Some tasks have known errors; the others "
+               "have none and should come back empty, which tests for false alarms. 'Practice' reports are "
+               "for tuning the agent's instructions; 'test' reports give the reported scores.")
+    ts = task_summary(tasks)
+    st.dataframe(pd.DataFrame({
+        "set": ts["split"].map({"dev": "practice", "test": "test"}),
+        "kind of check": ts["rule_type"].map(describe.RULE_NAMES),
+        "tasks": ts["tasks"], "with a known error": ts["positive"],
+        "with no known error": ts["assumed_clean"], "known errors": ts["cases"]}), hide_index=True)
 
     results = get_results()
-    st.subheader("Measured verdicts")
+    st.subheader("Measured results")
     if not results:
-        st.info("No agent runs scored yet. Run agents on `eval/tasks/tasks.jsonl`, save one JSON line "
-                "per task in `eval/runs/`, then `python eval/score_runs.py eval/runs/*.jsonl`.")
+        st.info("No AI agent has been graded yet, so this part is empty on purpose: we don't show made-up "
+                "results. Once an agent is run on the test tasks, its scores appear here.")
     else:
         m, v = results
         st.markdown(f"Runs scored: {', '.join(sorted(m['run'].unique()))}")
@@ -506,21 +622,26 @@ def render_evaluation():
             st.dataframe(m, hide_index=True, column_config={
                 c: st.column_config.NumberColumn(format="percent") for c in ("rate", "ci_low", "ci_high")})
 
-    st.subheader("What the design can prove")
-    split = st.radio("Split", ["test", "all"], horizontal=True, key="power_split",
-                     help="'all' adds the dev filings: more cases, but they were open for prompt iteration.")
+    st.subheader("Best a perfect agent could get")
+    split = st.radio("Reports used", ["test", "all"], horizontal=True, key="power_split",
+                     format_func={"test": "Test only", "all": "Test + practice"}.get,
+                     help="Adding the practice reports gives more examples, but those were used for tuning.")
     v, m = best_possible(tasks, key, split=split)
-    st.caption("Verdicts a perfect agent would get with these case counts. A design property, not a result.")
+    st.caption("Even an agent that is right every time can only prove as much as the number of examples allows. "
+               "This is a limit of the test, not a result.")
     st.dataframe(verdict_grid(v, ceiling=True))
-    with st.expander("Case counts behind each gate metric"):
-        st.dataframe(m[m["gate"]][["rule_type", "step", "metric", "n", "ci_low"]], hide_index=True,
-                     column_config={"ci_low": st.column_config.NumberColumn("best 95% CI low", format="percent")})
+    with st.expander("How many examples each score is based on"):
+        g = m[m["gate"]]
+        st.dataframe(pd.DataFrame({
+            "kind of check": g["rule_type"].map(describe.RULE_NAMES), "step": g["step"].map(STEP_NAMES),
+            "what is measured": g["metric"], "examples": g["n"], "best cautious score": g["ci_low"]}),
+            hide_index=True, column_config={"best cautious score": st.column_config.NumberColumn(format="percent")})
 
 
 def render_metric_chart(m: pd.DataFrame, th: Thresholds):
     """Rate with its 95% interval for every gate metric, one panel per rule type."""
     g = m[m["gate"] & (m["n"] > 0)].copy()
-    g["label"] = g["step"] + " · " + g["metric"]
+    g["label"] = g["step"].map(STEP_NAMES) + " · " + g["metric"]
     types = sorted(g["rule_type"].unique())
     fig = make_subplots(rows=1, cols=len(types), shared_yaxes=True,
                         subplot_titles=[TYPE_LABELS.get(t, str(t)) for t in types])
@@ -564,7 +685,7 @@ def main():
     with tabs[2]:
         render_explorer(f, queue)
     with tabs[3]:
-        render_queue(queue, len(f))
+        render_queue(queue, f)
     with tabs[4]:
         render_evaluation()
 
