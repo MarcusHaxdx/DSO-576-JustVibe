@@ -57,9 +57,7 @@ def rank_cases(df: pd.DataFrame, cfg: TriageConfig = TriageConfig()) -> pd.DataF
     d = d.sort_values(["points", "rel_diff", "report.filing-date", "case_id"],
                       ascending=[False, False, False, True], na_position="last", kind="stable")
     d = d.reset_index(drop=True)
-    # Filing date and case_id only make the table reproducible.  They do not make one
-    # case more urgent than another with the same warnings and discrepancy size.
-    d["rank"] = d.groupby(["points", "rel_diff"], dropna=False, sort=False).ngroup() + 1
+    d["rank"] = d.index + 1
     return d[QUEUE_COLUMNS]
 
 

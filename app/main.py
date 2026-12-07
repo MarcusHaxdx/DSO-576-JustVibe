@@ -558,11 +558,8 @@ def render_queue(queue: pd.DataFrame, f: pd.DataFrame):
                     "signs, lower the large-gap threshold, or widen the sidebar filters.")
         return
     q = queue.merge(f[["case_id", "problem", "item"]], on="case_id", how="left")
-    tied_ranks = q["rank"].duplicated(keep=False)
-    priority = q["rank"].astype(str)
-    priority.loc[tied_ranks] = priority.loc[tied_ranks] + " (tied)"
     view = pd.DataFrame({
-        "priority": priority, "warning signs": q["points"], "why": q["reasons"].map(plain_reasons),
+        "priority": q["rank"], "warning signs": q["points"], "why": q["reasons"].map(plain_reasons),
         "company": q["entity.name"], "problem": q["problem"], "line item": q["item"],
         "reported": q["reported_value"], "parts add up to": q["calculated_value"], "gap %": q["rel_diff"],
         "unit": q["unit"], "filed": q["report.filing-date"],
@@ -573,8 +570,6 @@ def render_queue(queue: pd.DataFrame, f: pd.DataFrame):
         "reported": st.column_config.NumberColumn(format="localized"),
         "parts add up to": st.column_config.NumberColumn(format="localized"),
         "gap %": st.column_config.NumberColumn(format="percent")})
-    if tied_ranks.any():
-        st.caption("Tied priorities have the same number of warning signs and the same gap. Their order is only for readability.")
     st.download_button("Download the review list (CSV)",
                        queue_csv(view, q["case_id"]).encode("utf-8"),
                        file_name="review_queue.csv", mime="text/csv")

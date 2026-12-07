@@ -16,7 +16,7 @@ def test_only_sign_flip_rule(df):
 def test_default_rules_and_order(df):
     q = rank_cases(df)
     assert list(q.columns) == QUEUE_COLUMNS
-    assert len(q) == 8 and q["rank"].tolist() == [1, 2, 2, 3, 3, 4, 5, 5]
+    assert len(q) == 8 and q["rank"].tolist() == list(range(1, 9))
     assert q["points"].is_monotonic_decreasing
     # points 2: largest gap first, then ties by newer filing date
     assert q["case_id"].iloc[0] == case_id(df, -300897000.0)
@@ -63,12 +63,6 @@ def test_unknown_rule_rejected():
 def test_ranking_is_deterministic(df):
     a, b = rank_cases(df), rank_cases(df.sample(frac=1, random_state=1))
     assert a["case_id"].tolist() == b["case_id"].tolist()
-
-
-def test_equal_warning_count_and_gap_share_a_priority(df):
-    """A secondary sort key must not pretend that equal cases have different urgency."""
-    q = rank_cases(df, TriageConfig(rules_on=("sign_flip",)))
-    assert q["rank"].tolist() == [1, 1]
 
 
 def test_queue_csv_writes_gap_in_percent(df):
