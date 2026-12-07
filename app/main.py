@@ -684,16 +684,23 @@ def main():
 
     st.title("DQC audit: which steps can AI take over?")
     tabs = st.tabs(TABS, key="active_tab", on_change="rerun")
-    with tabs[0]:
-        render_project(df)
-    with tabs[1]:
-        render_overview(f)
-    with tabs[2]:
-        render_explorer(f, queue)
-    with tabs[3]:
-        render_queue(queue, f)
-    with tabs[4]:
-        render_evaluation()
+    # State-tracked tabs rerun the app when a tab is chosen.  Render only the
+    # selected panel so the rerun keeps the user's tab selection intact.
+    if tabs[0].open:
+        with tabs[0]:
+            render_project(df)
+    if tabs[1].open:
+        with tabs[1]:
+            render_overview(f)
+    if tabs[2].open:
+        with tabs[2]:
+            render_explorer(f, queue)
+    if tabs[3].open:
+        with tabs[3]:
+            render_queue(queue, f)
+    if tabs[4].open:
+        with tabs[4]:
+            render_evaluation()
 
 
 main()
