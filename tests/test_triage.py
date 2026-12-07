@@ -1,6 +1,10 @@
 import pytest
 
-from analysis.triage import QUEUE_COLUMNS, TriageConfig, rank_cases
+import io
+
+import pandas as pd
+
+from analysis.triage import QUEUE_COLUMNS, TriageConfig, queue_csv, rank_cases
 from conftest import case_id
 
 
@@ -23,8 +27,22 @@ def test_default_rules_and_order(df):
 
 def test_threshold_changes_the_queue(df):
     q = rank_cases(df, TriageConfig(rules_on=("large_gap",), gap_threshold=3.0))
-    assert len(q) == 1 and q["case_id"].iloc[0] == case_id(df, -300897000.0)
-    assert len(rank_cases(df, TriageConfig(rules_on=("large_gap",), gap_threshold=0.0))) == 5
+    # the 650% gap, plus the total reported as 0 (no percent, always a large gap)
+    assert q["case_id"].tolist() == [case_id(df, -300897000.0), case_id(df, 0.0)]
+    assert len(rank_cases(df, TriageConfig(rules_on=("large_gap",), gap_threshold=0.0))) == 6
+
+
+def test_reported_zero_with_nonzero_parts_is_a_large_gap(df):
+    """Fixed bug (review agent F1): reported 0 vs parts 50 has no gap %, and used to score 0 points."""
+    for thr in (0.0, 0.1, 5.0):
+        q = rank_cases(df, TriageConfig(rules_on=("large_gap",), gap_threshold=thr))
+        assert case_id(df, 0.0) in set(q["case_id"])
+
+
+def test_srt_line_item_is_not_company_specific(df):
+    """Fixed bug (review agent F4): srt is the SEC's standard taxonomy, not a company's own."""
+    q = rank_cases(df, TriageConfig(rules_on=("non_us_gaap_prefix",)))
+    assert q["case_id"].tolist() == [case_id(df, -300897000.0)]
 
 
 def test_non_usd_and_period_rules(df):
@@ -45,3 +63,13 @@ def test_unknown_rule_rejected():
 def test_ranking_is_deterministic(df):
     a, b = rank_cases(df), rank_cases(df.sample(frac=1, random_state=1))
     assert a["case_id"].tolist() == b["case_id"].tolist()
+
+
+def test_queue_csv_writes_gap_in_percent(df):
+    """Fixed bug (AUDIT-JY-03 / review agent F2): the CSV said 2.0 under "gap %" for a 200% gap."""
+    q = rank_cases(df)
+    view = pd.DataFrame({"company": q["entity.name"], "gap %": q["rel_diff"]})
+    out = pd.read_csv(io.StringIO(queue_csv(view, q["case_id"])))
+    flip = out[out["case_id"] == case_id(df, 707500.0)]
+    assert flip["gap %"].iloc[0] == 200.0
+    assert list(out.columns) == ["company", "gap %", "case_id"]

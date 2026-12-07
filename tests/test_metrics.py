@@ -20,7 +20,7 @@ def test_cases_by_code(df):
 def test_flag_summary(df):
     s = metrics.flag_summary(df)
     assert s["cases"] == 11 and s["sign_flip"] == 2 and s["period_after_filing"] == 2
-    assert s["non_usd"] == 3 and s["non_us_gaap_prefix"] == 2
+    assert s["non_usd"] == 3 and s["non_us_gaap_prefix"] == 1   # nmrk only; srt is standard
     assert s["rows_with_calculated"] == 6
     assert s["sign_flip_rate"] == pytest.approx(2 / 6)
 

@@ -17,7 +17,7 @@ S2 and S3 are scored together because the key holds the calculated sum but not t
 
 ## Tasks
 
-One task is one filing folder × one rule type: 157 × 3 = 471 tasks. 158 tasks have flagged cases (362 in total). The other 313 are **assumed clean**: the agent should report nothing. False alarms are measured on these.
+One task is one filing folder × one rule type: 157 × 3 = 471 tasks. (There are 158 reports: APA Corp. and Apache Corp. filed in the same folder, `10k-apa-20211231`, so that task holds both companies' errors.) 158 tasks have flagged cases (362 in total). The other 313 are **assumed clean**: the agent should report nothing. False alarms are measured on these.
 
 The prompt describes the rule in plain words and lists the filing files. It never contains the DQC message.
 

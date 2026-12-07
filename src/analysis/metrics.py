@@ -2,6 +2,13 @@
 import pandas as pd
 
 COMPARISON_TYPES = (126, 117)   # rule types that have a calculated value
+# Standard taxonomies: US GAAP and the SEC Reporting Taxonomy (srt). Any other prefix is the company's own.
+STANDARD_PREFIXES = ("us-gaap", "srt")
+
+
+def is_company_specific(prefix: pd.Series) -> pd.Series:
+    """True where a concept prefix is not a standard taxonomy (e.g. nmrk, ncmi)."""
+    return ~prefix.isin(STANDARD_PREFIXES)
 
 
 def _share(count: pd.Series, total: int) -> pd.Series:
@@ -45,7 +52,7 @@ def flag_summary(df: pd.DataFrame) -> dict:
         "sign_flip": sign_flip,
         "period_after_filing": int(df["period_after_filing"].sum()),
         "non_usd": int((df["unit"] != "USD").sum()),
-        "non_us_gaap_prefix": int((df["concept_prefix"] != "us-gaap").sum()),
+        "non_us_gaap_prefix": int(is_company_specific(df["concept_prefix"]).sum()),
         "rows_with_calculated": with_calc,
         "sign_flip_rate": (sign_flip / with_calc) if with_calc else None,
     }

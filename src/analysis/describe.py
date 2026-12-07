@@ -16,7 +16,7 @@ RULE_SHORT = {t: f"{name} ({t})" for t, name in RULE_NAMES.items()}
 RULE_HELP = {
     15: "Some items can only be positive, like money paid for equipment, a share count or a rate. "
         "DQC rule 15 fires when one of them is reported as a negative number. There is only one number, "
-        "so there is no 'should be' value or gap.",
+        "so there is no 'parts add up to' value and no gap.",
     117: "A total split by a category (by product, segment or region) should equal the sum of its pieces. "
          "DQC rule 117 fires when, for example, total revenue is not equal to revenue by product line added up.",
     126: "A line on a financial statement should equal the lines listed under it. DQC rule 126 fires when, "
@@ -37,18 +37,26 @@ FLAG_HELP = {
     "period_after_filing": "The period of the number ends after the date the report was filed, "
                            "which should not normally happen.",
     "non_usd": "The number is in shares, barrels, a ratio or another unit, not dollars.",
-    "non_us_gaap_prefix": "The company used its own custom line item instead of a standard US GAAP one, "
-                          "so it is harder to compare and check.",
-    "large_gap": "The reported total is far from what its parts add up to (gap at or above the threshold).",
+    "non_us_gaap_prefix": "The company used its own custom line item instead of a standard one (US GAAP or "
+                          "the SEC's srt taxonomy), so it is harder to compare and check.",
+    "large_gap": "The reported total is far from what its parts add up to: the gap is at or above the "
+                 "threshold, or the total was reported as 0 while its parts are not.",
 }
 
 GLOSSARY = [
     ("Case", "One DQC rule that fired on one company report. 362 in total."),
     ("Reported value", "The number the company put in its report."),
-    ("Should be (sum of parts)", "What the parts listed under that number add up to. Only rules 117 and 126 have it."),
-    ("Gap", "Reported value minus what the parts add up to, in US dollars."),
-    ("Gap %", "The gap as a share of the reported value. 100% means the error is as big as the number itself."),
-    ("Sign flip", FLAG_HELP["sign_flip"]),
+    ("Parts add up to", "What the parts listed under that number add up to. Only the two 'add up' checks "
+                        "(Total ≠ its breakdown, Total ≠ its line items) have it."),
+    ("Gap", "How far the reported value is from what the parts add up to, shown as a positive amount "
+            "in US dollars."),
+    ("Gap %", "The gap as a share of the reported value. 100% means the error is as big as the number itself. "
+              "Not possible when the reported value is 0."),
+    ("Warning sign", "Something about an error that makes it worth a person's look first. There are five, below. "
+                     "Each one adds one point in the Review Queue."),
+    *[(FLAG_NAMES[k], FLAG_HELP[k]) for k in FLAG_NAMES],
+    ("Review priority", "An error's place in the Review Queue: more warning signs first, then the bigger gap %, "
+                        "then the newer filing."),
 ]
 
 _P117 = re.compile(r"^\s*(\S+)\s*-->\s*([-\d,\.]+)\s*-->", re.M)

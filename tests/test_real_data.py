@@ -51,7 +51,7 @@ def test_3_flags(real):
     assert s["sign_flip"] == 9 and s["period_after_filing"] == 2
     assert s["rows_with_calculated"] == 246
     assert s["sign_flip_rate"] == pytest.approx(9 / 246)
-    assert s["non_usd"] == 32 and s["non_us_gaap_prefix"] == 12
+    assert s["non_usd"] == 32 and s["non_us_gaap_prefix"] == 9   # 12 non-us-gaap prefixes minus 3 srt (standard)
 
 
 def test_4_filter_type_126(real):
@@ -80,3 +80,14 @@ def test_6_units_never_mixed(real):
 def test_7_triage_sign_flip_only(real):
     assert len(rank_cases(real, TriageConfig(rules_on=("sign_flip",)))) == 9
 
+
+
+def test_8_default_queue_includes_zero_reported_totals(real):
+    """Review agent F1: 15 'Total ≠ its breakdown' cases reported as 0 (e.g. Procyon $0 vs $126,660)
+    used to be left out of every queue. Default queue: 229 before; +15 (F1) and −3 srt cases (F4) = 241."""
+    q = rank_cases(real)
+    assert len(q) == 241
+    zero = real[real["assertion.type"].isin([117, 126]) & real["reported_value"].eq(0)]
+    assert len(zero) == 15 and set(zero["case_id"]) <= set(q["case_id"])
+    procyon = apply_filters(real, FilterSpec(company_query="procyon"))
+    assert len(rank_cases(procyon)) == 2

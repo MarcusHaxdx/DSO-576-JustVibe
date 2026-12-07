@@ -14,8 +14,8 @@ def test_empty_spec_keeps_everything_and_copies(df):
     (FilterSpec(assertion_types=(126,)), 4),
     (FilterSpec(assertion_types=(126, 117)), 6),
     (FilterSpec(filing_years=(2023,)), 4),
-    (FilterSpec(prefix="us-gaap"), 9),
-    (FilterSpec(prefix="other"), 2),
+    (FilterSpec(prefix="us-gaap"), 10),   # srt counts as standard
+    (FilterSpec(prefix="other"), 1),
     (FilterSpec(units=("pure",)), 2),
     (FilterSpec(period_kind="instant"), 3),
     (FilterSpec(period_kind="range"), 8),

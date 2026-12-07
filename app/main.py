@@ -19,7 +19,7 @@ from plotly.subplots import make_subplots  # noqa: E402
 from analysis import describe, metrics  # noqa: E402
 from analysis.filters import FilterSpec, apply_filters  # noqa: E402
 from analysis.loader import load_clean  # noqa: E402
-from analysis.triage import RULE_LABELS, RULE_ORDER, TriageConfig, rank_cases  # noqa: E402
+from analysis.triage import RULE_LABELS, RULE_ORDER, TriageConfig, queue_csv, rank_cases  # noqa: E402
 from evaluation.report import best_possible, load_design, load_results, task_summary  # noqa: E402
 from evaluation.scoring import STEPS, Thresholds  # noqa: E402
 
@@ -36,8 +36,8 @@ HIST_MAX_PCT = 500
 HIST_BINS = 50
 BASE_COLOR = "#4C78A8"
 HIGHLIGHT_COLOR = "#E45756"
-VERDICT_COLORS = {"AI": "#54A24B", "AI + human review": "#ECA82C", "human": "#E45756",
-                  "too few cases": "#BAB0AC", "n/a": "#EEEEEE"}
+VERDICT_COLORS = {"AI": "#CDE8C9", "AI + human review": "#F7DFAE", "human": "#F4C2C1",
+                  "too few cases": "#E3E0DE", "n/a": "#F2F2F2"}   # light, so #222 text reads in dark mode too
 DASH = "—"
 
 FILTER_DEFAULTS = {"f_types": [], "f_years": [], "f_prefix": "any", "f_units": [],
@@ -58,7 +58,7 @@ STEP_TEXT = {
     "S5 explain": "Every number the agent quotes must really appear in the company's report.",
     "S6 decide": "Judge whether the error matters and sign off. No right answer in the data, so always a person.",
 }
-PREFIX_NAMES = {"any": "Any", "us-gaap": "Standard (US GAAP)", "other": "Company-specific"}
+PREFIX_NAMES = {"any": "Any", "us-gaap": "Standard (US GAAP or SEC)", "other": "Company-specific"}
 PERIOD_NAMES = {"any": "Any", "range": "Over a period (e.g. a year)", "instant": "At one date (e.g. year end)"}
 
 
@@ -218,15 +218,13 @@ def no_match(where: str):
 
 def verdict_grid(v: pd.DataFrame, ceiling: bool = False):
     """Step x rule type table of verdicts, coloured by verdict. A ceiling grid (what a perfect
-    agent could earn) is faded and says "at most", so it is never read as a result."""
+    agent could earn) says "at most" in every cell, so it is never read as a result."""
     g = v.pivot(index="step", columns="rule_type", values="verdict").reindex(STEPS)
     g.index = [STEP_NAMES.get(i, i) for i in g.index]
     g.index.name = "step"
     g.columns = [TYPE_LABELS.get(c, str(c)) for c in g.columns]
-    alpha = "55" if ceiling else ""
-
     def style(x):
-        return f"background-color: {VERDICT_COLORS.get(x, '#FFFFFF')}{alpha}; color: #222"
+        return f"background-color: {VERDICT_COLORS.get(x, '#FFFFFF')}; color: #222"
     styled = g.style.map(style)
     if ceiling:
         styled = styled.format(lambda x: x if x in ("n/a", "human", "too few cases") else f"at most: {x}")
@@ -245,7 +243,7 @@ def render_sidebar(df: pd.DataFrame, n_filtered: int):
     sb.multiselect("Filing year", sorted(df["report.filing-year"].unique().tolist()),
                    key="f_years", placeholder="All")
     sb.radio("Line item", list(PREFIX_NAMES), key="f_prefix", format_func=PREFIX_NAMES.get,
-             help="Standard US GAAP line items vs. custom ones a company defined itself.")
+             help="Standard line items (US GAAP, or the SEC's srt taxonomy) vs. custom ones a company defined itself.")
     sb.multiselect("Unit", sorted(df["unit"].dropna().unique().tolist()), key="f_units", placeholder="All",
                    help="USD = US dollars; shares; pure = a ratio or rate; bbl = barrels.")
     sb.radio("Period", list(PERIOD_NAMES), key="f_period", format_func=PERIOD_NAMES.get)
@@ -306,7 +304,7 @@ def render_project(df: pd.DataFrame):
          "add up to, line item, period). Nothing dropped.", "done", "Ground truth"),
         ("2 · Rank errors for review", "Simple point system: one point per warning sign (not AI, not validated).",
          "done", "Review Queue"),
-        ("3 · Build the AI test", f"{len(design[0])} test tasks (one per report × check), "
+        ("3 · Build the AI test", f"{len(design[0])} test tasks (one per report folder × check; APA and Apache share one folder), "
          f"{len(design[1])} known errors as the answer key" if design else "run `python eval/build_tasks.py`",
          "done" if design else "to do", "Agent evaluation"),
         ("4 · Run an AI agent", "One agent + model does every task 2–3 times; each step is scored.",
@@ -431,6 +429,8 @@ def render_histogram(f: pd.DataFrame):
                           yaxis_title="cases", xaxis_range=[0, HIST_MAX_PCT], height=360,
                           margin=dict(t=20, b=10))
         st.plotly_chart(fig, width="stretch")
+    if c["comparison_cases"] == 0:
+        return
     st.caption(md(
         f"{c['drawn']} cases are drawn. {c['above']} are more than {HIST_MAX_PCT}% off and not drawn; "
         f"{c['without_rel']} have a reported number of 0 (no percent possible). "
@@ -467,7 +467,7 @@ def render_explorer(f: pd.DataFrame, queue: pd.DataFrame):
         "warning signs": f.apply(flags_text, axis=1),
     })
     event = st.dataframe(table, hide_index=True, on_select="rerun", selection_mode="single-row",
-                         key="explorer_table", placeholder="", width="stretch",
+                         key=f"explorer_table_{hash(tuple(f['case_id']))}", placeholder="", width="stretch",
                          column_config={"reported": st.column_config.NumberColumn(format="localized"),
                                         "parts add up to": st.column_config.NumberColumn(format="localized"),
                                         "gap %": st.column_config.NumberColumn(format="percent"),
@@ -547,7 +547,7 @@ def render_queue(queue: pd.DataFrame, f: pd.DataFrame):
         c.toggle(describe.FLAG_NAMES[r], key=f"q_{r}", help=describe.FLAG_HELP[r])
     st.slider("Large gap = reported number is at least this far off (% of the reported number)",
               0, HIST_MAX_PCT, step=1, key="q_threshold_pct", disabled=not st.session_state["q_large_gap"],
-              help="Raise it to review only the biggest mismatches; lower it to catch smaller ones.")
+              help="Raise it to review only the biggest mismatches; lower it to catch smaller ones. A total reported as 0 while its parts are not always counts as a large gap.")
     if queue.empty:
         if not any(st.session_state[f"q_{r}"] for r in RULE_ORDER):
             st.info("The list is empty because every warning sign is switched off. Turn at least one on above.")
@@ -571,7 +571,7 @@ def render_queue(queue: pd.DataFrame, f: pd.DataFrame):
         "parts add up to": st.column_config.NumberColumn(format="localized"),
         "gap %": st.column_config.NumberColumn(format="percent")})
     st.download_button("Download the review list (CSV)",
-                       view.assign(case_id=q["case_id"]).to_csv(index=False).encode("utf-8"),
+                       queue_csv(view, q["case_id"]).encode("utf-8"),
                        file_name="review_queue.csv", mime="text/csv")
 
 
@@ -596,7 +596,8 @@ def render_evaluation():
         return
     tasks, key = design
     st.subheader("Test tasks")
-    st.caption("One task = one company report × one kind of check. Some tasks have known errors; the others "
+    st.caption("One task = one report folder × one kind of check: 157 folders, because APA Corp. and "
+               "Apache Corp. filed in the same folder (158 reports). Some tasks have known errors; the others "
                "have none and should come back empty, which tests for false alarms. 'Practice' reports are "
                "for tuning the agent's instructions; 'test' reports give the reported scores.")
     ts = task_summary(tasks)
