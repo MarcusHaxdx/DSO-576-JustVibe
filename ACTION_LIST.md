@@ -3,7 +3,7 @@
 Every feedback item on our Phase 3/4 app, what we do about it, who owns it, and where to check it.
 Live app: https://dso-576-justvibe-ld8a8lxfww5t8ipaowvfpf.streamlit.app/
 
-Status: **done** = live (commit 3e3126d, checked on the live app 2026-12-06) · **open** = still to do · **no change** = deliberate, reason given.
+Status: **done** = live and checked on the live app (2026-12-06) · **open** = still to do · **no change** = deliberate, reason given.
 
 ## Instructor feedback (2026-12-01)
 
@@ -16,21 +16,21 @@ Status: **done** = live (commit 3e3126d, checked on the live app 2026-12-06) · 
 | I-3 | "Sign flip": the sign of what? | Required | Defined everywhere it appears: the reported total and what its parts add up to are the same amount with opposite signs (e.g. +707,500 vs −707,500). | Jinyang Yuan | done | Review Queue → hover "Sign flip"; Project glossary; `src/analysis/describe.py` `FLAG_HELP` |
 | I-4 | "Sign check" unclear | Required | Renamed **Should never be negative** (DQC 15). Explains why it has no "parts add up to" value or gap. | Jinyang Yuan | done | Project tab → first rule box; sidebar "Problem type" help |
 | I-5 | Case Explorer shows only ids | Required | The list shows company, statement, line-item name (from each filing's own label file), period, reported vs. parts add up to, gap and warning signs. The detail panel gives a one-sentence summary, the parts table, review priority and an SEC link. Ids are moved into "technical details". | Jinyang Yuan | done | Case Explorer → click any row, e.g. Kenilworth "Operating Expenses" |
-| I-6 | Video did not explain the metrics | Required | New 5–8 min video: what the app is for, the data, the three checks in plain words, then a real decision walked through on the live app. | Ling Zhong | open | Video link in response letter |
+| I-6 | Video did not explain the metrics | Required | New 5–8 min video: what the app is for, the data, the three checks in plain words, then a real decision walked through on the live app. | Ling Zhong | open | Demo video on Gradescope |
 
 ## Submission
 
 | ID | Item | Required? | What we do | Owner | Status | Where to verify |
 |---|---|---|---|---|---|---|
-| S-1 | Demo video (5–8 min) | Required | Live app used for a real decision: purpose, data, the three checks, one walk-through from Review Queue to a case. | Ling Zhong | open | Video link in the response letter |
-| S-2 | Independent re-check of the F1 fix | Required (Result correctness) | Recompute the default Review Queue size (241 = 229 + 15 reported-0 cases − 3 `srt` cases) with own pandas code on `data/clean/auditing_clean.csv`, and commit the script and output. | Ling Zhong | open | `audits/` script and its printed output; live Review Queue reads "241 errors to review" |
+| S-1 | Demo video (5–8 min) | Required | Live app used for a real decision: purpose, data, the three checks, one walk-through from Review Queue to a case. | Ling Zhong | open | Demo video on Gradescope |
+| S-2 | Independent re-check of the F1 fix | Required (Result correctness) | `audits/audit_default_queue_count.py` recomputes the default Review Queue with pandas only (no app code): 229 + 15 reported-0 cases − 3 `srt` cases = 241. Output saved in `audits/audit_default_queue_count_output.txt`. Commit `65db9c7` (reapplied as `87822de`). | Ling Zhong | done | Run `python audits/audit_default_queue_count.py`; live Review Queue reads "241 errors to review" |
 | S-3 | Response letter (`response-letter.pdf`) | Required | Three links; every feedback item in order with where to verify; the review agent (location, PORTS, accepted vs. changed advice); one verifiable contribution per teammate. Uploaded to Brightspace. | Jinyang Yuan | open | Brightspace Hand In Work |
 
 ## Peer audit requests (`change-requests.md`)
 
 | ID | Item | Required? | What we do | Owner | Status | Where to verify |
 |---|---|---|---|---|---|---|
-| AUDIT-JY-01 | Tied ranks look like a real ranking | Optional | Mark tied priorities (same warning signs and gap) so rank 1 vs 2 is not read as meaningful. | Ling Zhong | open | Review Queue, only "Sign flip" on: 9 rows, all tied |
+| AUDIT-JY-01 | Tied ranks look like a real ranking | Optional | Cases with the same warning signs and the same gap now share one priority, shown as "1 (tied)", with a note under the table. Test: `test_equal_warning_count_and_gap_share_a_priority`. Commit `65db9c7` (reapplied as `87822de`). | Ling Zhong | done | Review Queue, only "Sign flip" on: 9 rows, all "1 (tied)" |
 | AUDIT-JY-02 | "Sign flip" not explained | Required | Same fix as I-3. | Jinyang Yuan | done | Review Queue → hover "Sign flip" |
 | AUDIT-JY-03 | Gap shown as 200% on screen but 2.0 in the CSV | Optional | CSV now writes the gap in percent (200% → 200.0), same as the screen. Test: `test_queue_csv_writes_gap_in_percent`. | Jinyang Yuan | done | Download the review list; compare the "gap %" column with the screen |
 | AUDIT-JY-04 | Queue doesn't show why a line item counts as non-standard | Optional | The warning sign is renamed "Company-specific line item" with help text, and it no longer fires on the SEC's standard `srt` items (see F4). The prefix stays visible in each case's "technical details". | Jinyang Yuan | done | Review Queue, only "Company-specific line item" on |
